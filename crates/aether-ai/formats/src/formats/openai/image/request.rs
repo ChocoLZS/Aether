@@ -3,7 +3,9 @@ use std::collections::BTreeMap;
 use base64::Engine as _;
 use serde_json::{json, Map, Number, Value};
 
-use crate::formats::openai::responses::codex::CODEX_OPENAI_IMAGE_DEFAULT_MODEL;
+use crate::formats::openai::responses::codex::{
+    CODEX_OPENAI_IMAGE_DEFAULT_MODEL, CODEX_OPENAI_IMAGE_DEFAULT_OUTPUT_FORMAT,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OpenAiImageOperation {
@@ -1034,9 +1036,16 @@ fn project_codex_openai_image_api_request_body_with_max_generation_count(
         Vec::new()
     };
     let model = body.get("model").and_then(Value::as_str)?;
-    let projected_body =
+    let mut projected_body =
         project_openai_image_api_request_body(body, model, operation, max_generation_count)?;
-    let object = projected_body.as_object()?;
+    let object = projected_body.as_object_mut()?;
+    // Codex defaults to PNG but does not accept output_format in its request body.
+    // Accept explicit PNG for OpenAI Images compatibility, then omit the field upstream.
+    if let Some(output_format) = object.remove("output_format") {
+        if output_format.as_str() != Some(CODEX_OPENAI_IMAGE_DEFAULT_OUTPUT_FORMAT) {
+            return None;
+        }
+    }
     if object.keys().any(|key| {
         !matches!(
             key.as_str(),
@@ -2557,6 +2566,7 @@ mod tests {
                 "background": "auto",
                 "quality": "auto",
                 "size": "auto",
+                "output_format": "png",
                 "stream": true,
                 "response_format": "b64_json"
             }),
@@ -2622,7 +2632,7 @@ mod tests {
         for unsupported in [
             json!({"mask": "data:image/png;base64,bWFzaw=="}),
             json!({"input_fidelity": "high"}),
-            json!({"output_format": "png"}),
+            json!({"output_format": "jpeg"}),
             json!({"partial_images": 1}),
             json!({"response_format": "url"}),
             json!({"user": "user-123"}),
