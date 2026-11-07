@@ -416,7 +416,9 @@ async fn gateway_executes_codex_image_stream_via_local_decision_gate_after_oauth
             "background": "auto",
             "model": "gpt-image-2",
             "quality": "auto",
-            "size": "auto"
+            "size": "auto",
+            "stream": true,
+            "response_format": "b64_json"
         })
     );
     assert_eq!(

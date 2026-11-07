@@ -39,9 +39,17 @@ pub(crate) fn openai_image_normalize_options_for_provider(
     provider_type: &str,
     provider_model: Option<&str>,
 ) -> OpenAiImageNormalizeOptions {
-    OpenAiImageNormalizeOptions::with_max_generation_count(
+    let options = OpenAiImageNormalizeOptions::with_max_generation_count(
         openai_image_provider_max_generation_count_for_model(provider_type, provider_model),
-    )
+    );
+    if !matches!(
+        provider_type.trim().to_ascii_lowercase().as_str(),
+        "chatgpt_web" | "grok"
+    ) {
+        options.with_passthrough_field_values()
+    } else {
+        options
+    }
 }
 
 fn is_dall_e_3_model(model: &str) -> bool {
@@ -67,6 +75,7 @@ mod tests {
         assert_eq!(
             openai_image_normalize_options_for_provider("openai", Some("dall-e-3")),
             OpenAiImageNormalizeOptions::with_max_generation_count(1)
+                .with_passthrough_field_values()
         );
     }
 }

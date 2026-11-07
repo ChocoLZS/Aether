@@ -1,6 +1,4 @@
-use crate::ai_serving::{
-    build_core_error_body_for_client_format, normalize_openai_image_quality, LocalCoreSyncErrorKind,
-};
+use crate::ai_serving::{build_core_error_body_for_client_format, LocalCoreSyncErrorKind};
 use crate::async_task::CancelVideoTaskError;
 use crate::control::GatewayControlDecision;
 use crate::control::GatewayPublicRequestContext;
@@ -9,7 +7,6 @@ use crate::handlers::shared::{
     query_param_value, unix_ms_to_rfc3339, unix_secs_to_rfc3339, MAX_MULTIPART_PARTS,
     MAX_MULTIPART_PART_HEADER_BYTES,
 };
-use crate::image_capabilities::openai_image_gateway_max_generation_count;
 use crate::{AppState, GatewayError};
 use aether_data_contracts::repository::gemini_file_mappings::StoredGeminiFileMapping;
 use aether_data_contracts::repository::video_tasks::{
@@ -28,18 +25,7 @@ const AI_PUBLIC_METHOD_NOT_ALLOWED_DETAIL: &str = "Method not allowed";
 const AI_PUBLIC_UNAUTHORIZED_DETAIL: &str = "Unauthorized";
 const AI_PUBLIC_INTERNAL_ERROR_DETAIL: &str = "Service temporarily unavailable";
 const AI_PUBLIC_UPSTREAM_ERROR_DETAIL: &str = "Upstream request failed";
-const OPENAI_IMAGE_PROMPT_DETAIL: &str = "图片生成/编辑请求缺少 prompt";
-const OPENAI_IMAGE_EDIT_INPUT_DETAIL: &str = "图片编辑请求至少需要 1 张输入图片";
-const OPENAI_IMAGE_PARTIAL_IMAGES_DETAIL: &str =
-    "partial_images 仅支持 0-3，且必须配合 stream=true";
-const OPENAI_IMAGE_STYLE_DETAIL: &str = "当前 Codex 图片反代暂不支持 style 参数";
-const OPENAI_IMAGE_RESPONSE_FORMAT_DETAIL: &str = "response_format 仅支持 url 或 b64_json";
-const OPENAI_IMAGE_OUTPUT_FORMAT_DETAIL: &str = "output_format 仅支持 png、jpeg 或 webp";
-const OPENAI_IMAGE_QUALITY_DETAIL: &str = "quality 仅支持 auto、low、medium、high、standard 或 hd";
-const OPENAI_IMAGE_BACKGROUND_DETAIL: &str = "background 仅支持 auto、opaque 或 transparent";
-const OPENAI_IMAGE_MODERATION_DETAIL: &str = "moderation 仅支持 auto 或 low";
-const OPENAI_IMAGE_INPUT_FIDELITY_DETAIL: &str = "input_fidelity 仅支持 low 或 high";
-const OPENAI_IMAGE_OUTPUT_COMPRESSION_DETAIL: &str = "output_compression 必须是 0-100 的整数";
+const OPENAI_IMAGE_EMPTY_BODY_DETAIL: &str = "图片接口请求体不能为空";
 const OPENAI_IMAGE_INVALID_JSON_DETAIL: &str = "图片接口 JSON 请求体无效";
 const OPENAI_IMAGE_INVALID_MULTIPART_DETAIL: &str = "图片接口 multipart/form-data 请求体无效";
 const OPENAI_EMBEDDING_CONTENT_TYPE_DETAIL: &str =
@@ -94,16 +80,6 @@ struct OpenAiImageValidationInput {
     prompt: Option<String>,
     image_count: usize,
     n: Option<u64>,
-    stream: bool,
-    partial_images: Option<u64>,
-    response_format: Option<String>,
-    output_format: Option<String>,
-    quality: Option<String>,
-    background: Option<String>,
-    moderation: Option<String>,
-    input_fidelity: Option<String>,
-    output_compression: Option<u64>,
-    style_present: bool,
 }
 
 pub(crate) fn ai_public_local_requires_buffered_body(
@@ -493,157 +469,20 @@ fn maybe_build_local_openai_request_validation_response(
         return None;
     }
 
-    let Some(operation) = OpenAiImageOperation::from_path(&request_context.request_path) else {
-        return None;
-    };
-    let validation = match parse_openai_image_validation_input(
+    let operation = OpenAiImageOperation::from_path(&request_context.request_path)?;
+    // Check only the JSON or multipart envelope here. The selected upstream validates field values.
+    if let Err(detail) = parse_openai_image_validation_input(
         operation,
         request_context.request_content_type.as_deref(),
         request_body,
     ) {
-        Ok(validation) => validation,
-        Err(detail) => {
-            return Some(build_ai_public_error_response(
-                http::StatusCode::BAD_REQUEST,
-                detail,
-            ));
-        }
-    };
-
-    match operation {
-        OpenAiImageOperation::Generate | OpenAiImageOperation::Edit
-            if validation.prompt.is_none() =>
-        {
-            return Some(build_ai_public_error_response(
-                http::StatusCode::BAD_REQUEST,
-                OPENAI_IMAGE_PROMPT_DETAIL,
-            ));
-        }
-        OpenAiImageOperation::Edit if validation.image_count == 0 => {
-            return Some(build_ai_public_error_response(
-                http::StatusCode::BAD_REQUEST,
-                OPENAI_IMAGE_EDIT_INPUT_DETAIL,
-            ));
-        }
-        _ => {}
-    }
-
-    if let Some(detail) = validate_openai_image_n(&validation) {
         return Some(build_ai_public_error_response(
             http::StatusCode::BAD_REQUEST,
             detail,
         ));
     }
 
-    if validation.partial_images.is_some_and(|value| value > 3)
-        || (validation.partial_images.is_some() && !validation.stream)
-    {
-        return Some(build_ai_public_error_response(
-            http::StatusCode::BAD_REQUEST,
-            OPENAI_IMAGE_PARTIAL_IMAGES_DETAIL,
-        ));
-    }
-
-    if validation.style_present {
-        return Some(build_ai_public_error_response(
-            http::StatusCode::BAD_REQUEST,
-            OPENAI_IMAGE_STYLE_DETAIL,
-        ));
-    }
-
-    if validation
-        .response_format
-        .as_deref()
-        .is_some_and(|value| !matches!(value, "url" | "b64_json"))
-    {
-        return Some(build_ai_public_error_response(
-            http::StatusCode::BAD_REQUEST,
-            OPENAI_IMAGE_RESPONSE_FORMAT_DETAIL,
-        ));
-    }
-
-    if validation
-        .output_format
-        .as_deref()
-        .is_some_and(|value| !matches!(value, "png" | "jpeg" | "jpg" | "webp"))
-    {
-        return Some(build_ai_public_error_response(
-            http::StatusCode::BAD_REQUEST,
-            OPENAI_IMAGE_OUTPUT_FORMAT_DETAIL,
-        ));
-    }
-
-    if validation
-        .quality
-        .as_deref()
-        .is_some_and(|value| normalize_openai_image_quality(value).is_none())
-    {
-        return Some(build_ai_public_error_response(
-            http::StatusCode::BAD_REQUEST,
-            OPENAI_IMAGE_QUALITY_DETAIL,
-        ));
-    }
-
-    if validation
-        .background
-        .as_deref()
-        .is_some_and(|value| !matches!(value, "auto" | "opaque" | "transparent"))
-    {
-        return Some(build_ai_public_error_response(
-            http::StatusCode::BAD_REQUEST,
-            OPENAI_IMAGE_BACKGROUND_DETAIL,
-        ));
-    }
-
-    if validation
-        .moderation
-        .as_deref()
-        .is_some_and(|value| !matches!(value, "auto" | "low"))
-    {
-        return Some(build_ai_public_error_response(
-            http::StatusCode::BAD_REQUEST,
-            OPENAI_IMAGE_MODERATION_DETAIL,
-        ));
-    }
-
-    if validation
-        .input_fidelity
-        .as_deref()
-        .is_some_and(|value| !matches!(value, "low" | "high"))
-    {
-        return Some(build_ai_public_error_response(
-            http::StatusCode::BAD_REQUEST,
-            OPENAI_IMAGE_INPUT_FIDELITY_DETAIL,
-        ));
-    }
-
-    if validation
-        .output_compression
-        .is_some_and(|value| value > 100)
-    {
-        return Some(build_ai_public_error_response(
-            http::StatusCode::BAD_REQUEST,
-            OPENAI_IMAGE_OUTPUT_COMPRESSION_DETAIL,
-        ));
-    }
-
     None
-}
-
-fn openai_image_n_detail(max_generation_count: u64) -> String {
-    if max_generation_count >= openai_image_gateway_max_generation_count() {
-        format!("当前图片反代仅支持 n=1..{max_generation_count}")
-    } else {
-        format!("当前图片模型仅支持 n=1..{max_generation_count}")
-    }
-}
-
-fn validate_openai_image_n(validation: &OpenAiImageValidationInput) -> Option<String> {
-    let max_generation_count = openai_image_gateway_max_generation_count();
-    validation
-        .n
-        .is_some_and(|value| value == 0 || value > max_generation_count)
-        .then(|| openai_image_n_detail(max_generation_count))
 }
 
 fn validate_openai_embedding_request(
@@ -845,16 +684,12 @@ fn image_request_count(value: &Value) -> Option<u64> {
 }
 
 fn parse_openai_image_validation_input(
-    operation: OpenAiImageOperation,
+    _operation: OpenAiImageOperation,
     content_type: Option<&str>,
     request_body: &Bytes,
 ) -> Result<OpenAiImageValidationInput, &'static str> {
     if request_body.is_empty() {
-        return Err(match operation {
-            OpenAiImageOperation::Generate | OpenAiImageOperation::Edit => {
-                OPENAI_IMAGE_PROMPT_DETAIL
-            }
-        });
+        return Err(OPENAI_IMAGE_EMPTY_BODY_DETAIL);
     }
 
     let content_type = content_type.unwrap_or_default();
@@ -889,55 +724,6 @@ fn parse_openai_image_validation_input_from_json(
             .map(ToOwned::to_owned),
         image_count: count_json_images(object),
         n: object.get("n").and_then(image_request_count),
-        stream: object
-            .get("stream")
-            .and_then(value_as_bool)
-            .unwrap_or(false),
-        partial_images: object.get("partial_images").and_then(image_request_count),
-        response_format: object
-            .get("response_format")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(|value| value.to_ascii_lowercase()),
-        output_format: object
-            .get("output_format")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(|value| value.to_ascii_lowercase()),
-        quality: object
-            .get("quality")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(|value| value.to_ascii_lowercase()),
-        background: object
-            .get("background")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(|value| value.to_ascii_lowercase()),
-        moderation: object
-            .get("moderation")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(|value| value.to_ascii_lowercase()),
-        input_fidelity: object
-            .get("input_fidelity")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(|value| value.to_ascii_lowercase()),
-        output_compression: object
-            .get("output_compression")
-            .and_then(image_request_count),
-        style_present: object
-            .get("style")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .is_some_and(|value| !value.is_empty()),
     })
 }
 
@@ -970,25 +756,6 @@ fn parse_openai_image_validation_input_from_multipart(
             })
             .count(),
         n: multipart_text_field(&fields, "n").and_then(|value| value.trim().parse::<u64>().ok()),
-        stream: multipart_text_field(&fields, "stream")
-            .and_then(|value| parse_bool_string(&value))
-            .unwrap_or(false),
-        partial_images: multipart_text_field(&fields, "partial_images")
-            .and_then(|value| value.trim().parse::<u64>().ok()),
-        response_format: multipart_text_field(&fields, "response_format")
-            .map(|value| value.to_ascii_lowercase()),
-        output_format: multipart_text_field(&fields, "output_format")
-            .map(|value| value.to_ascii_lowercase()),
-        quality: multipart_text_field(&fields, "quality").map(|value| value.to_ascii_lowercase()),
-        background: multipart_text_field(&fields, "background")
-            .map(|value| value.to_ascii_lowercase()),
-        moderation: multipart_text_field(&fields, "moderation")
-            .map(|value| value.to_ascii_lowercase()),
-        input_fidelity: multipart_text_field(&fields, "input_fidelity")
-            .map(|value| value.to_ascii_lowercase()),
-        output_compression: multipart_text_field(&fields, "output_compression")
-            .and_then(|value| value.trim().parse::<u64>().ok()),
-        style_present: multipart_text_field(&fields, "style").is_some(),
     })
 }
 
@@ -2083,12 +1850,11 @@ mod tests {
         build_ai_public_error_response, build_ai_public_upstream_error_response,
         build_gemini_file_mapping_payload, gemini_video_task_error_projection,
         parse_multipart_fields, parse_openai_image_validation_input,
-        validate_claude_count_tokens_request, validate_openai_image_n, OpenAiImageOperation,
-        StoredGeminiFileMapping, AI_PUBLIC_UPSTREAM_ERROR_DETAIL,
-        CLAUDE_COUNT_TOKENS_BODY_REQUIRED_DETAIL, CLAUDE_COUNT_TOKENS_INVALID_JSON_DETAIL,
-        CLAUDE_COUNT_TOKENS_MESSAGES_REQUIRED_DETAIL, CLAUDE_COUNT_TOKENS_MODEL_REQUIRED_DETAIL,
-        MAX_MULTIPART_PARTS, MAX_MULTIPART_PART_HEADER_BYTES,
-        OPENAI_IMAGE_INVALID_MULTIPART_DETAIL,
+        validate_claude_count_tokens_request, OpenAiImageOperation, StoredGeminiFileMapping,
+        AI_PUBLIC_UPSTREAM_ERROR_DETAIL, CLAUDE_COUNT_TOKENS_BODY_REQUIRED_DETAIL,
+        CLAUDE_COUNT_TOKENS_INVALID_JSON_DETAIL, CLAUDE_COUNT_TOKENS_MESSAGES_REQUIRED_DETAIL,
+        CLAUDE_COUNT_TOKENS_MODEL_REQUIRED_DETAIL, MAX_MULTIPART_PARTS,
+        MAX_MULTIPART_PART_HEADER_BYTES, OPENAI_IMAGE_INVALID_MULTIPART_DETAIL,
     };
     use aether_data_contracts::repository::video_tasks::{StoredVideoTask, VideoTaskStatus};
     use axum::body::{to_bytes, Body, Bytes};
@@ -2425,7 +2191,7 @@ mod tests {
     }
 
     #[test]
-    fn image_validation_applies_the_global_count_limit_before_model_mapping() {
+    fn image_validation_parses_count_without_applying_a_gateway_limit() {
         let openai_body = Bytes::from_static(br#"{"model":"gpt-image-2","prompt":"draw","n":2}"#);
         let openai_validation = parse_openai_image_validation_input(
             OpenAiImageOperation::Generate,
@@ -2434,7 +2200,7 @@ mod tests {
         )
         .expect("valid image payload should parse");
 
-        assert!(validate_openai_image_n(&openai_validation).is_none());
+        assert_eq!(openai_validation.n, Some(2));
 
         let grok_body =
             Bytes::from_static(br#"{"model":"grok-imagine-image-lite","prompt":"draw","n":4}"#);
@@ -2445,7 +2211,7 @@ mod tests {
         )
         .expect("valid grok image payload should parse");
 
-        assert!(validate_openai_image_n(&grok_validation).is_none());
+        assert_eq!(grok_validation.n, Some(4));
 
         let alias_body =
             Bytes::from_static(br#"{"model":"production-image-alias","prompt":"draw","n":10}"#);
@@ -2455,19 +2221,16 @@ mod tests {
             &alias_body,
         )
         .expect("valid image alias payload should parse");
-        assert!(validate_openai_image_n(&alias_validation).is_none());
+        assert_eq!(alias_validation.n, Some(10));
 
         let excessive_body =
             Bytes::from_static(br#"{"model":"production-image-alias","prompt":"draw","n":11}"#);
-        let excessive_validation = parse_openai_image_validation_input(
+        let large_count_validation = parse_openai_image_validation_input(
             OpenAiImageOperation::Generate,
             Some("application/json"),
             &excessive_body,
         )
-        .expect("image payload should parse before count validation");
-        assert_eq!(
-            validate_openai_image_n(&excessive_validation).as_deref(),
-            Some("当前图片反代仅支持 n=1..10")
-        );
+        .expect("image payload should pass structural validation regardless of n");
+        assert_eq!(large_count_validation.n, Some(11));
     }
 }

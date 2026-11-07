@@ -1114,7 +1114,8 @@ async fn gateway_executes_codex_image_sync_via_local_decision_gate_after_oauth_r
             "model": "gpt-image-2",
             "n": 1,
             "quality": "auto",
-            "size": "auto"
+            "size": "auto",
+            "response_format": "b64_json"
         })
     );
     assert_eq!(
