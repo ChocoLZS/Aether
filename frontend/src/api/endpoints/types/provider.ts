@@ -198,6 +198,7 @@ export interface ResponsesWebSocketProviderConfig {
 }
 
 export interface ProviderConfig {
+  antigravity_cli_enabled?: boolean
   chat_pii_redaction?: ChatPiiRedactionProviderConfig
   codex?: CodexProviderConfig
   responses_websocket?: ResponsesWebSocketProviderConfig
@@ -960,6 +961,7 @@ export interface ProviderWithEndpointsSummary {
   ops_configured: boolean  // 是否配置了扩展操作（余额监控等）
   ops_architecture_id?: string  // 扩展操作使用的架构 ID（如 cubence, anyrouter）
   codex_fingerprint_convergence_enabled?: boolean
+  antigravity_cli_enabled?: boolean
   kiro_simulated_cache_enabled?: boolean
   responses_websocket_enabled?: boolean
   ops_quota_alert_enabled?: boolean

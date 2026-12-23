@@ -2,9 +2,9 @@ use std::collections::BTreeMap;
 
 use aether_contracts::{ExecutionPlan, ExecutionResult, ProxySnapshot, RequestBody};
 use aether_provider_transport::antigravity::{
-    build_antigravity_static_client_headers, build_antigravity_static_identity_headers,
-    resolve_local_antigravity_request_auth, AntigravityRequestAuthSupport,
-    ANTIGRAVITY_REQUEST_USER_AGENT,
+    antigravity_cli_enabled, antigravity_cli_headers, build_antigravity_static_client_headers,
+    build_antigravity_static_identity_headers, resolve_local_antigravity_request_auth,
+    AntigravityRequestAuthSupport, ANTIGRAVITY_REQUEST_USER_AGENT,
 };
 use aether_provider_transport::auth::{
     ensure_upstream_auth_header, resolve_local_gemini_auth, resolve_local_openai_bearer_auth,
@@ -274,7 +274,12 @@ pub async fn build_antigravity_load_code_assist_plan(
             "Antigravity loadCodeAssist requires OAuth authorization header".to_string()
         })?;
 
-    let mut headers = build_antigravity_static_client_headers(None, None);
+    let cli = antigravity_cli_enabled(transport);
+    let mut headers = if cli {
+        antigravity_cli_headers()
+    } else {
+        build_antigravity_static_client_headers(None, None)
+    };
     headers.insert(authorization.0.clone(), authorization.1.clone());
     headers.insert("content-type".to_string(), "application/json".to_string());
     headers.insert("accept".to_string(), "application/json".to_string());
@@ -289,16 +294,25 @@ pub async fn build_antigravity_load_code_assist_plan(
         transport,
         ModelFetchExecutionPlanRequest {
             method: "POST".to_string(),
-            url: "https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist".to_string(),
+            url: if cli {
+                "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist"
+            } else {
+                "https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist"
+            }
+            .to_string(),
             headers,
             content_type: Some("application/json".to_string()),
-            body: RequestBody::from_json(json!({
-                "metadata": {
-                    "ideType": "ANTIGRAVITY",
-                    "platform": "PLATFORM_UNSPECIFIED",
-                    "pluginType": "GEMINI",
-                }
-            })),
+            body: RequestBody::from_json(if cli {
+                json!({"metadata":{"ideType":"ANTIGRAVITY"}})
+            } else {
+                json!({
+                    "metadata": {
+                        "ideType": "ANTIGRAVITY",
+                        "platform": "PLATFORM_UNSPECIFIED",
+                        "pluginType": "GEMINI",
+                    }
+                })
+            }),
             client_api_format: "gemini:generate_content".to_string(),
             provider_api_format: ANTIGRAVITY_LOAD_CODE_ASSIST_PROVIDER_API_FORMAT.to_string(),
             model_name: Some("loadCodeAssist".to_string()),
@@ -1265,6 +1279,55 @@ mod tests {
             plan.headers.get("x-goog-api-client").map(String::as_str),
             Some("gl-node/18.18.2 fire/0.8.6 grpc/1.10.x")
         );
+    }
+
+    #[tokio::test]
+    async fn antigravity_cli_uses_one_identity_for_bootstrap_and_catalog() {
+        let runtime = TestRuntime {
+            oauth_auth: Some(
+                aether_provider_transport::LocalResolvedOAuthRequestAuth::Header {
+                    name: "authorization".to_string(),
+                    value: "Bearer oauth-token".to_string(),
+                },
+            ),
+            proxy: None,
+        };
+        let mut transport = sample_transport("antigravity", "gemini:generate_content", "oauth");
+        transport.provider.config = Some(json!({"antigravity_cli_enabled":true}));
+        let load = build_antigravity_load_code_assist_plan(&runtime, &transport)
+            .await
+            .unwrap();
+        assert_eq!(
+            load.url,
+            "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist"
+        );
+        assert_eq!(
+            load.body.json_body,
+            Some(json!({"metadata":{"ideType":"ANTIGRAVITY"}}))
+        );
+        let fetch = build_antigravity_fetch_available_models_plan(
+            &runtime,
+            &transport,
+            "https://daily-cloudcode-pa.googleapis.com",
+            "project-1",
+        )
+        .await
+        .unwrap();
+        for plan in [load, fetch] {
+            assert_eq!(
+                plan.headers["user-agent"],
+                aether_provider_transport::antigravity::ANTIGRAVITY_CLI_USER_AGENT
+            );
+            assert_eq!(plan.headers["authorization"], "Bearer oauth-token");
+            for key in [
+                "x-client-name",
+                "x-client-version",
+                "x-goog-api-client",
+                "x-vscode-sessionid",
+            ] {
+                assert!(!plan.headers.contains_key(key));
+            }
+        }
     }
 
     #[tokio::test]

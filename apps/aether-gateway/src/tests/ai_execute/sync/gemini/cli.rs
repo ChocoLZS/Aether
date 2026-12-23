@@ -1808,12 +1808,18 @@ async fn gateway_executes_vertex_ai_gemini_cli_sync_via_local_decision_gate_with
 fn gateway_executes_antigravity_gemini_cli_sync_via_local_decision_gate_after_oauth_refresh() {
     run_gemini_cli_sync_test(
         "gateway_executes_antigravity_gemini_cli_sync_via_local_decision_gate_after_oauth_refresh",
-        gateway_executes_antigravity_gemini_cli_sync_via_local_decision_gate_after_oauth_refresh_impl,
+        || run_antigravity_sync_after_oauth_refresh(false),
     );
 }
 
-async fn gateway_executes_antigravity_gemini_cli_sync_via_local_decision_gate_after_oauth_refresh_impl(
-) {
+#[test]
+fn antigravity_uses_agy_profile_after_oauth_refresh() {
+    run_gemini_cli_sync_test("antigravity_uses_agy_profile_after_oauth_refresh", || {
+        run_antigravity_sync_after_oauth_refresh(true)
+    });
+}
+
+async fn run_antigravity_sync_after_oauth_refresh(cli: bool) {
     use base64::Engine as _;
 
     #[derive(Debug, Clone)]
@@ -1822,6 +1828,7 @@ async fn gateway_executes_antigravity_gemini_cli_sync_via_local_decision_gate_af
         url: String,
         accept: String,
         authorization: String,
+        http_user_agent: String,
         x_client_name: String,
         x_client_version: String,
         x_vscode_sessionid: String,
@@ -2119,6 +2126,8 @@ async fn gateway_executes_antigravity_gemini_cli_sync_via_local_decision_gate_af
                             .and_then(|value| value.as_str())
                             .unwrap_or_default()
                             .to_string(),
+                        http_user_agent: payload.pointer("/headers/user-agent")
+                            .and_then(|value| value.as_str()).unwrap_or_default().to_string(),
                         x_client_name: payload
                             .get("headers")
                             .and_then(|value| value.get("x-client-name"))
@@ -2235,8 +2244,12 @@ async fn gateway_executes_antigravity_gemini_cli_sync_via_local_decision_gate_af
             sample_candidate_row(),
         ]));
     let request_candidate_repository = Arc::new(InMemoryRequestCandidateRepository::default());
+    let mut provider = sample_provider_catalog_provider();
+    if cli {
+        provider.config = Some(serde_json::json!({"antigravity_cli_enabled":true}));
+    }
     let provider_catalog_repository = Arc::new(InMemoryProviderCatalogReadRepository::seed(
-        vec![sample_provider_catalog_provider()],
+        vec![provider],
         vec![sample_provider_catalog_endpoint()],
         vec![sample_provider_catalog_key()],
     ));
@@ -2351,16 +2364,27 @@ async fn gateway_executes_antigravity_gemini_cli_sync_via_local_decision_gate_af
         seen_execution_runtime_request.authorization,
         "Bearer refreshed-antigravity-cli-access-token"
     );
-    assert_eq!(seen_execution_runtime_request.x_client_name, "antigravity");
-    assert_eq!(seen_execution_runtime_request.x_client_version, "4.3.0");
-    assert_eq!(
-        seen_execution_runtime_request.x_vscode_sessionid,
-        "sess-antigravity-local-123"
-    );
-    assert_eq!(
-        seen_execution_runtime_request.x_goog_api_client,
-        "gl-node/18.18.2 fire/0.8.6 grpc/1.10.x"
-    );
+    if cli {
+        assert_eq!(
+            seen_execution_runtime_request.http_user_agent,
+            aether_provider_transport::antigravity::ANTIGRAVITY_CLI_USER_AGENT
+        );
+        assert!(seen_execution_runtime_request.x_client_name.is_empty());
+        assert!(seen_execution_runtime_request.x_client_version.is_empty());
+        assert!(seen_execution_runtime_request.x_goog_api_client.is_empty());
+        assert!(seen_execution_runtime_request.x_vscode_sessionid.is_empty());
+    } else {
+        assert_eq!(seen_execution_runtime_request.x_client_name, "antigravity");
+        assert_eq!(seen_execution_runtime_request.x_client_version, "4.3.0");
+        assert_eq!(
+            seen_execution_runtime_request.x_vscode_sessionid,
+            "sess-antigravity-local-123"
+        );
+        assert_eq!(
+            seen_execution_runtime_request.x_goog_api_client,
+            "gl-node/18.18.2 fire/0.8.6 grpc/1.10.x"
+        );
+    }
     assert_eq!(
         seen_execution_runtime_request.project,
         "project-antigravity-local-1"
@@ -2372,9 +2396,16 @@ async fn gateway_executes_antigravity_gemini_cli_sync_via_local_decision_gate_af
     assert_eq!(seen_execution_runtime_request.model, "claude-sonnet-4-5");
     assert_eq!(
         seen_execution_runtime_request.user_agent,
-        aether_provider_transport::antigravity::ANTIGRAVITY_REQUEST_USER_AGENT
+        if cli {
+            "antigravity"
+        } else {
+            aether_provider_transport::antigravity::ANTIGRAVITY_REQUEST_USER_AGENT
+        }
     );
-    assert_eq!(seen_execution_runtime_request.request_type, "");
+    assert_eq!(
+        seen_execution_runtime_request.request_type,
+        if cli { "agent" } else { "" }
+    );
     assert_eq!(seen_execution_runtime_request.contents_len, 0);
     assert!((seen_execution_runtime_request.exact_temperature - 0.2).abs() < f64::EPSILON);
     assert!(!seen_execution_runtime_request.request_has_model);

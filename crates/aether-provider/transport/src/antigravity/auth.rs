@@ -4,6 +4,23 @@ use serde_json::Value;
 
 use super::super::snapshot::GatewayProviderTransportSnapshot;
 
+/// Observed on the consumer OAuth Cloud Code path, not the Gemini API-key SDK.
+pub const ANTIGRAVITY_CLI_USER_AGENT: &str = "antigravity/cli/1.6.3 (aidev_client; os_type=windows; arch=amd64; cl=1050865876; auth_method=consumer)";
+
+pub fn antigravity_cli_enabled(transport: &GatewayProviderTransportSnapshot) -> bool {
+    transport
+        .provider
+        .config
+        .as_ref()
+        .and_then(|c| c.get("antigravity_cli_enabled"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+}
+
+pub fn antigravity_cli_headers() -> BTreeMap<String, String> {
+    BTreeMap::from([("user-agent".into(), ANTIGRAVITY_CLI_USER_AGENT.into())])
+}
+
 pub const ANTIGRAVITY_PROVIDER_TYPE: &str = "antigravity";
 pub const ANTIGRAVITY_CLIENT_VERSION: &str = crate::client_identity::ANTIGRAVITY.version;
 pub const ANTIGRAVITY_REQUEST_USER_AGENT: &str = crate::client_identity::ANTIGRAVITY.user_agent;
@@ -12,6 +29,7 @@ const ANTIGRAVITY_GOOG_API_CLIENT: &str = "gl-node/18.18.2 fire/0.8.6 grpc/1.10.
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AntigravityRequestAuth {
+    pub cli_enabled: bool,
     pub project_id: String,
     pub client_version: Option<String>,
     pub session_id: Option<String>,
@@ -93,6 +111,7 @@ pub fn resolve_local_antigravity_request_auth(
     );
 
     AntigravityRequestAuthSupport::Supported(AntigravityRequestAuth {
+        cli_enabled: antigravity_cli_enabled(transport),
         project_id,
         client_version,
         session_id,
@@ -102,6 +121,9 @@ pub fn resolve_local_antigravity_request_auth(
 pub fn build_antigravity_static_identity_headers(
     auth: &AntigravityRequestAuth,
 ) -> BTreeMap<String, String> {
+    if auth.cli_enabled {
+        return antigravity_cli_headers();
+    }
     build_antigravity_static_client_headers(
         auth.client_version.as_deref(),
         auth.session_id.as_deref(),
@@ -348,6 +370,7 @@ mod tests {
         assert_eq!(
             resolve_local_antigravity_request_auth(&transport),
             AntigravityRequestAuthSupport::Supported(AntigravityRequestAuth {
+                cli_enabled: false,
                 project_id: "project-from-auth-config".to_string(),
                 client_version: None,
                 session_id: None,
@@ -374,6 +397,7 @@ mod tests {
         assert_eq!(
             resolve_local_antigravity_request_auth(&transport),
             AntigravityRequestAuthSupport::Supported(AntigravityRequestAuth {
+                cli_enabled: false,
                 project_id: "project-from-metadata".to_string(),
                 client_version: Some("1.99.0".to_string()),
                 session_id: Some("session-from-metadata".to_string()),

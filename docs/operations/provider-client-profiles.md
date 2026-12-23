@@ -12,7 +12,7 @@
 | Claude Code | 官方 `@anthropic-ai/claude-code` npm latest | 每日 | 已校准的 Stainless SDK、运行时字段和 beta/能力模板 |
 | Grok CLI | `https://x.ai/cli/stable`，失败回退官方 npm latest | 3 小时 | 现有 CLI 身份字段、OAuth/API-key 路由与自定义网关优先级 |
 | Gemini CLI | 官方 `@google/gemini-cli` npm latest | 每日 | 现有 `(Windows; AMD64)` UA 模板与 Code Assist 请求协议 |
-| Antigravity、Windsurf | 经核验的固定模板 | 不自动更新 | IDE UA、请求体版本及现有平台模板 |
+| Antigravity IDE、Antigravity CLI、Windsurf | 经核验的固定模板 | 不自动更新 | IDE UA、请求体版本及现有平台模板 |
 | Kiro | 已有 OAuth SDK 模板及显式配置 | 不自动更新 | SDK、Node 和系统版本；保留旧模型查询兼容回退 |
 | ChatGPT Web、Grok Web | 固定浏览器构建或已有可配置浏览器画像 | 不自动更新 | 浏览器 UA、Client Hints、TLS/HTTP 指纹及 Web 构建信息 |
 | 原生/其他提供商 | 原有协议和配置 | 无 CLI 版本刷新 | 不注入无依据的 CLI、SDK 或浏览器指纹 |
@@ -50,6 +50,26 @@ Codex Core 身份。代理客户端传入的版本不是官方发行版本来源
 进程，不写入集群缓存。需要集群固定版本时应为各节点配置同一个值。
 禁用刷新仅停止外部查询，仍允许从共享缓存同步。未配置固定版本或刷新开关时，
 默认使用缓存/内置值并启用外部检查。
+
+## Antigravity CLI 模式
+
+编辑 Antigravity 提供商，开启 **Antigravity CLI 模式** 并保存，然后重新获取该账号的模型列表。
+配置字段为 `config.antigravity_cli_enabled`，默认关闭。关闭后继续使用原有 IDE 配置。
+切换模式不会替换 OAuth 凭据，也不会自动增删已配置的模型。不同账号的可用模型可能不同。
+
+此模式使用 agy 1.6.3 的个人账号 OAuth 协议。网关直接访问 Google Cloud Code，
+无需安装 CLI 或连接 Windows。项目发现、模型列表、配额和推理使用同一组客户端请求头。
+推理请求体使用 `userAgent=antigravity` 和 `requestType=agent`。后台模型测试继续使用同步请求。
+
+- 优先填写上游目录中的完整 ID，例如 `gemini-4-neon-low`。显式档位优先于请求体的推理等级。
+- 对 `gemini-4-neon`、`gemini-4-hydrogen`、`gemini-4-carbon` 和 `gemini-helium`，
+  网关先读取 `generationConfig.thinkingConfig.thinkingLevel`，再按 Aether 的推理预算映射选择档位。
+  例如 OpenAI Chat 的 `reasoning_effort: "low"` 经格式转换后仍选 Low。未指定时默认 High。
+  Carbon 只有 Low、Medium 和 High，基础模型收到 XHigh 时选 High。其他三种还支持 XHigh。
+- 获取模型目录时跳过上游标记 `disabled: true` 的模型和 `tab_` 补全模型。此规则也适用于 IDE 模式。
+- `gemini-3.8-flash` 对应 `gemini-3.8-flash-tiered`。其他模型按原始 ID 传递。
+- 若返回 404，请核对当前账号重新获取的模型目录、档位和提供商模式。
+  若返回 403，请检查账号授权和产品许可。API Key 模式下的 Go SDK 请求头不适用于此 OAuth 路径。
 
 ## 请求边界
 

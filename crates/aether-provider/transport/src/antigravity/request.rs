@@ -55,6 +55,92 @@ pub fn build_antigravity_safe_v1internal_request(
     request_body: &Value,
     request_type: AntigravityEnvelopeRequestType,
 ) -> AntigravityRequestEnvelopeSupport {
+    let mut result = build_envelope(auth, request_id, model, request_body, request_type);
+    if auth.cli_enabled {
+        if let AntigravityRequestEnvelopeSupport::Supported(envelope) = &mut result {
+            envelope["userAgent"] = Value::from("antigravity");
+            envelope["requestType"] = Value::from(match request_type {
+                AntigravityEnvelopeRequestType::Checkpoint => "checkpoint",
+                _ => "agent",
+            });
+            apply_cli_model(envelope, model.trim());
+        }
+    }
+    result
+}
+
+// The OAuth catalog uses effort-specific IDs. Keep an explicitly selected ID
+// authoritative, and only expand known base names on the CLI path.
+fn apply_cli_model(envelope: &mut Value, model: &str) {
+    let (base, suffix) = match model.rsplit_once('-') {
+        Some((base, level @ ("low" | "medium" | "high" | "xhigh"))) => (base, Some(level)),
+        _ => (model, None),
+    };
+    if base == "gemini-3.8-flash" && suffix.is_none() {
+        envelope["model"] = Value::from("gemini-3.8-flash-tiered");
+        return;
+    }
+    if !matches!(
+        base,
+        "gemini-4-neon" | "gemini-4-carbon" | "gemini-4-hydrogen" | "gemini-helium"
+    ) {
+        return;
+    }
+    let config = &mut envelope["request"]["generationConfig"];
+    if config.is_null() {
+        *config = serde_json::json!({});
+    }
+    let Some(config) = config.as_object_mut() else {
+        return;
+    };
+    let thinking = config
+        .entry("thinkingConfig")
+        .or_insert_with(|| serde_json::json!({}));
+    let Some(thinking) = thinking.as_object_mut() else {
+        return;
+    };
+    // Cross-format requests can carry a token budget instead of a named level.
+    // Reuse the same thresholds as the format converter.
+    let budget_level = thinking.get("thinkingBudget").and_then(Value::as_u64).map(
+        aether_ai_formats::formats::openai::shared::map_thinking_budget_to_openai_reasoning_effort,
+    );
+    let level = suffix
+        .or_else(|| thinking.get("thinkingLevel").and_then(Value::as_str))
+        .or(budget_level)
+        .unwrap_or("high")
+        .to_ascii_lowercase();
+    let level = if base == "gemini-4-carbon" && level == "xhigh" && suffix.is_none() {
+        "high"
+    } else {
+        level.as_str()
+    };
+    if !matches!(level, "low" | "medium" | "high" | "xhigh")
+        || (base == "gemini-4-carbon" && level == "xhigh")
+    {
+        return;
+    }
+    if suffix.is_some() || budget_level.is_some() || thinking.contains_key("thinkingLevel") {
+        thinking.remove("thinkingBudget");
+    }
+    if !thinking.contains_key("thinkingBudget") {
+        thinking.insert(
+            "thinkingLevel".into(),
+            Value::from(level.to_ascii_uppercase()),
+        );
+        thinking
+            .entry("includeThoughts")
+            .or_insert(Value::Bool(true));
+    }
+    envelope["model"] = Value::from(format!("{base}-{level}"));
+}
+
+fn build_envelope(
+    auth: &AntigravityRequestAuth,
+    request_id: &str,
+    model: &str,
+    request_body: &Value,
+    request_type: AntigravityEnvelopeRequestType,
+) -> AntigravityRequestEnvelopeSupport {
     if request_id.trim().is_empty() {
         return AntigravityRequestEnvelopeSupport::Unsupported(
             AntigravityRequestEnvelopeUnsupportedReason::MissingRequestId,
@@ -549,8 +635,122 @@ mod tests {
         }
     }
 
+    #[test]
+    fn agy_oauth_applies_effort_to_raw_and_wrapped_requests() {
+        let mut auth = sample_auth();
+        auth.cli_enabled = true;
+        for (model, expected, level) in [
+            ("gemini-4-neon", "gemini-4-neon-low", "LOW"),
+            ("gemini-4-neon-xhigh", "gemini-4-neon-xhigh", "XHIGH"),
+            ("gemini-4-carbon-medium", "gemini-4-carbon-medium", "MEDIUM"),
+            ("gemini-4-hydrogen-high", "gemini-4-hydrogen-high", "HIGH"),
+        ] {
+            let raw = json!({"contents":[],"generationConfig":{"thinkingConfig":{"thinkingLevel":"LOW","includeThoughts":false}}});
+            for body in [
+                raw.clone(),
+                json!({"request": raw, "userAgent":"other", "requestType":"endpoint_test"}),
+            ] {
+                let AntigravityRequestEnvelopeSupport::Supported(out) =
+                    build_antigravity_safe_v1internal_request(
+                        &auth,
+                        "t",
+                        model,
+                        &body,
+                        AntigravityEnvelopeRequestType::EndpointTest,
+                    )
+                else {
+                    panic!("expected CLI envelope")
+                };
+                assert_eq!(out["model"], expected);
+                assert_eq!(out["userAgent"], "antigravity");
+                assert_eq!(out["requestType"], "agent");
+                assert_eq!(
+                    out["request"]["generationConfig"]["thinkingConfig"],
+                    json!({"thinkingLevel":level,"includeThoughts":false})
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn agy_defaults_only_known_models_and_leaves_ide_unchanged() {
+        for (cli, model, expected) in [
+            (false, "gemini-4-neon", "gemini-4-neon"),
+            (true, "gemini-4-neon", "gemini-4-neon-high"),
+            (true, "gemini-3.8-flash", "gemini-3.8-flash-tiered"),
+            (true, "gemini-4-hydrogen-sonar", "gemini-4-hydrogen-sonar"),
+            (true, "claude-opus-5-5-low", "claude-opus-5-5-low"),
+        ] {
+            let auth = AntigravityRequestAuth {
+                cli_enabled: cli,
+                ..sample_auth()
+            };
+            let AntigravityRequestEnvelopeSupport::Supported(out) =
+                build_antigravity_safe_v1internal_request(
+                    &auth,
+                    "t",
+                    model,
+                    &json!({"contents":[]}),
+                    AntigravityEnvelopeRequestType::Agent,
+                )
+            else {
+                panic!("expected envelope")
+            };
+            assert_eq!(out["model"], expected);
+            if expected == "gemini-4-neon-high" {
+                assert_eq!(
+                    out["request"]["generationConfig"]["thinkingConfig"],
+                    json!({"thinkingLevel":"HIGH","includeThoughts":true})
+                );
+            } else {
+                assert!(out["request"].get("generationConfig").is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn agy_maps_openai_effort_before_choosing_the_oauth_model() {
+        use aether_ai_formats::formats::shared::standard_matrix::build_standard_request_body;
+        let auth = AntigravityRequestAuth {
+            cli_enabled: true,
+            ..sample_auth()
+        };
+        for (model, effort, expected, level) in [
+            ("gemini-4-neon", "low", "gemini-4-neon-low", "LOW"),
+            (
+                "gemini-4-hydrogen",
+                "medium",
+                "gemini-4-hydrogen-medium",
+                "MEDIUM",
+            ),
+            ("gemini-4-neon-high", "low", "gemini-4-neon-high", "HIGH"),
+            ("gemini-4-carbon", "xhigh", "gemini-4-carbon-high", "HIGH"),
+        ] {
+            let body = build_standard_request_body(
+                &json!({"model":model,"reasoning_effort":effort,"messages":[{"role":"user","content":"hi"}]}),
+                "openai:chat", model, "antigravity", "gemini:generate_content", "", true, None, None
+            ).unwrap();
+            let AntigravityRequestEnvelopeSupport::Supported(out) =
+                build_antigravity_safe_v1internal_request(
+                    &auth,
+                    "test",
+                    model,
+                    &body,
+                    AntigravityEnvelopeRequestType::Agent,
+                )
+            else {
+                panic!("expected CLI envelope")
+            };
+            assert_eq!(out["model"], expected, "{body}");
+            let tc = &out["request"]["generationConfig"]["thinkingConfig"];
+            assert_eq!(tc["thinkingLevel"], level);
+            assert!(tc.get("thinkingBudget").is_none());
+        }
+    }
+
     fn sample_auth() -> AntigravityRequestAuth {
         AntigravityRequestAuth {
+            cli_enabled: false,
             project_id: "project-ant-123".to_string(),
             client_version: None,
             session_id: None,

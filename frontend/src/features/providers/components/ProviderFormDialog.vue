@@ -235,6 +235,22 @@
         </div>
 
         <div
+          v-if="form.provider_type === 'antigravity'"
+          class="flex items-center justify-between gap-3 p-3 border rounded-lg bg-muted/50"
+        >
+          <div class="space-y-0.5">
+            <span class="text-sm font-medium">{{ t('ui.antigravityCliMode') }}</span>
+            <p class="text-xs text-muted-foreground leading-relaxed">
+              {{ t('ui.antigravityCliHelp') }}
+            </p>
+          </div>
+          <Switch
+            v-model="form.antigravity_cli_enabled"
+            :aria-label="t('ui.antigravityCliMode')"
+          />
+        </div>
+
+        <div
           v-if="form.provider_type === 'kiro'"
           class="flex items-center justify-between p-3 border rounded-lg bg-muted/50"
         >
@@ -423,6 +439,7 @@ const form = ref({
   // Codex 专属配置
   codex_fingerprint_convergence_enabled: false,
   // Kiro 专属配置
+  antigravity_cli_enabled: false,
   kiro_simulated_cache_enabled: false,
   // Responses WebSocket 配置
   responses_websocket_enabled: false,
@@ -451,6 +468,7 @@ function resetForm() {
     // Codex 专属配置
     codex_fingerprint_convergence_enabled: false,
     // Kiro 专属配置
+    antigravity_cli_enabled: false,
     kiro_simulated_cache_enabled: false,
     // Responses WebSocket 配置
     responses_websocket_enabled: false,
@@ -483,6 +501,7 @@ function loadProviderData() {
     // Codex 专属配置
     codex_fingerprint_convergence_enabled: props.provider.codex_fingerprint_convergence_enabled ?? false,
     // Kiro 专属配置
+    antigravity_cli_enabled: props.provider.antigravity_cli_enabled ?? false,
     kiro_simulated_cache_enabled: props.provider.kiro_simulated_cache_enabled ?? false,
     // Responses WebSocket 配置
     responses_websocket_enabled: props.provider.responses_websocket_enabled ?? false,
@@ -503,6 +522,9 @@ const { isEditMode, handleDialogUpdate, handleCancel } = useFormDialog({
 watch(() => form.value.provider_type, () => {
   if (!isEditMode.value) {
     form.value.pool_mode_enabled = false
+  }
+  if (form.value.provider_type !== 'antigravity') {
+    form.value.antigravity_cli_enabled = false
   }
   if (form.value.provider_type !== 'kiro') {
     form.value.kiro_simulated_cache_enabled = false
@@ -538,6 +560,9 @@ const handleSubmit = async () => {
         ? {
             codex_fingerprint_convergence_enabled: form.value.codex_fingerprint_convergence_enabled,
           }
+        : {}),
+      ...(form.value.provider_type === 'antigravity'
+        ? { config: { antigravity_cli_enabled: form.value.antigravity_cli_enabled } }
         : {}),
       ...(form.value.provider_type === 'kiro'
         ? {

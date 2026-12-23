@@ -1395,7 +1395,9 @@ fn parse_antigravity_models_response(body: &Value) -> Result<(Vec<Value>, Option
     let mut quota_by_model = serde_json::Map::new();
     for (model_id, model_data) in models_object {
         let model_id = model_id.trim();
-        if !antigravity_model_id_is_routable(model_id) {
+        if !antigravity_model_id_is_routable(model_id)
+            || model_data.get("disabled").and_then(Value::as_bool) == Some(true)
+        {
             continue;
         }
         let model_object = model_data.as_object().cloned().unwrap_or_default();
@@ -1434,6 +1436,7 @@ fn parse_antigravity_models_response(body: &Value) -> Result<(Vec<Value>, Option
 pub fn antigravity_model_id_is_routable(model_id: &str) -> bool {
     let model_id = model_id.trim();
     !model_id.is_empty()
+        && !model_id.starts_with("tab_")
         && !ANTIGRAVITY_BLOCKED_MODELS
             .iter()
             .any(|blocked| blocked.eq_ignore_ascii_case(model_id))
@@ -3335,6 +3338,19 @@ mod tests {
                     .pointer("/antigravity/quota_by_model/chat_12345/remaining_fraction")),
             Some(&json!(0.75))
         );
+    }
+
+    #[test]
+    fn antigravity_catalog_excludes_disabled_and_tab_models_even_with_quota() {
+        let (models, metadata) = parse_antigravity_models_response(&json!({"models": {
+            "gemini-4-argon": {"disabled":true,"quotaInfo":{"remainingFraction":1.0}},
+            "tab_jump_flash_lite_preview": {"quotaInfo":{"remainingFraction":1.0}},
+            "gemini-4-neon-low": {"disabled":false}
+        }}))
+        .unwrap();
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0]["id"], "gemini-4-neon-low");
+        assert!(metadata.is_none());
     }
 
     #[test]

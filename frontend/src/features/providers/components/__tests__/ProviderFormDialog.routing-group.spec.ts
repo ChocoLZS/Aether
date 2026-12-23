@@ -64,6 +64,21 @@ describe('ProviderFormDialog routing group assignment', () => {
     expect(api.createProvider.mock.calls[0]![0].routing_group_id).toBeUndefined()
   })
 
+  it('loads and toggles the Antigravity CLI profile without changing other provider settings', async () => {
+    await mountDialog({
+      provider: {
+        id: 'existing-provider', name: 'Antigravity', provider_type: 'antigravity',
+        provider_priority: 10, is_active: true, antigravity_cli_enabled: true,
+      } as ProviderWithEndpointsSummary,
+    })
+    const toggle = document.body.querySelector<HTMLButtonElement>('[aria-label="Antigravity CLI 模式"]')!
+    expect(toggle.getAttribute('aria-checked')).toBe('true')
+    toggle.click()
+    await settle()
+    await submit('保存')
+    expect(api.updateProvider.mock.calls[0]![1].config).toEqual({ antigravity_cli_enabled: false })
+  })
+
   it('does not change group membership when editing an existing provider', async () => {
     await mountDialog({
       routingGroupId: 'group-b', routingGroupName: '备用策略',
