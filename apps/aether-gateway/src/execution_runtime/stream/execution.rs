@@ -1756,7 +1756,7 @@ fn should_use_direct_sse_passthrough(
     {
         return false;
     }
-    if client_format_allows_proxy_generated_sse_control_blocks(plan) {
+    if !client_format_supports_direct_sse_passthrough(plan) {
         return false;
     }
     if maybe_build_provider_private_stream_normalizer(report_context).is_some() {
@@ -2942,7 +2942,7 @@ fn should_defer_stream_pending_for_direct_inline(
     {
         return false;
     }
-    if client_format_allows_proxy_generated_sse_control_blocks(plan) {
+    if !client_format_supports_direct_sse_passthrough(plan) {
         return false;
     }
     if maybe_build_provider_private_stream_normalizer(report_context).is_some() {
@@ -5020,15 +5020,20 @@ fn should_limit_direct_finalize_prefetch(plan_kind: &str, has_local_stream_rewri
     plan_kind == OPENAI_IMAGE_STREAM_PLAN_KIND || has_local_stream_rewriter
 }
 
-fn client_format_allows_proxy_generated_sse_control_blocks(plan: &ExecutionPlan) -> bool {
-    // OpenAI-compatible clients commonly parse every client-visible SSE event as
-    // an OpenAI JSON payload or [DONE]. Keep the downstream wire format strict:
-    // do not inject proxy-generated comments, pings, or keepalives for openai:*.
-    !plan
-        .client_api_format
+// Keep direct passthrough restricted to the existing OpenAI path. Gemini
+// still needs the normal stream pipeline to filter upstream control blocks.
+fn client_format_supports_direct_sse_passthrough(plan: &ExecutionPlan) -> bool {
+    plan.client_api_format
         .trim()
         .to_ascii_lowercase()
         .starts_with("openai:")
+}
+
+fn client_format_allows_proxy_generated_sse_control_blocks(plan: &ExecutionPlan) -> bool {
+    // OpenAI clients and google-genai Go 1.85.0 can reject SSE comments as
+    // invalid stream chunks. Match the downstream format across conversions.
+    let format = plan.client_api_format.trim().to_ascii_lowercase();
+    !format.starts_with("openai:") && !format.starts_with("gemini:")
 }
 
 fn build_sse_body_stream(
@@ -13981,6 +13986,42 @@ mod tests {
             .expect("stream should yield periodic keepalive")
             .expect("periodic keepalive should be ok");
         assert_eq!(second.as_ref(), b": aether-keepalive\n\n");
+    }
+
+    #[tokio::test]
+    async fn gemini_sse_filters_comments_and_resumes_after_idle_without_keepalive() {
+        let mut plan = antigravity_gemini_stream_plan("gemini-idle");
+        plan.client_api_format = "gemini:generate_content".into();
+        assert!(!super::client_format_supports_direct_sse_passthrough(&plan));
+        let (tx, rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(1);
+        let data = Bytes::from_static(b"data: {\"candidates\":[]}\n\n");
+        let mut stream = Box::pin(build_sse_body_stream(
+            vec![data.clone()],
+            rx,
+            true,
+            client_format_allows_proxy_generated_sse_control_blocks(&plan),
+            false,
+            Duration::from_millis(5),
+        ));
+        assert_eq!(stream.next().await.unwrap().unwrap(), data);
+        tx.send(Ok(Bytes::from_static(b": upstream-ping\n\n")))
+            .await
+            .unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(25), stream.next())
+                .await
+                .is_err()
+        );
+        tx.send(Ok(data.clone())).await.unwrap();
+        drop(tx);
+        assert_eq!(stream.next().await.unwrap().unwrap(), data);
+        assert!(stream.next().await.is_none());
+
+        plan.provider_api_format = "openai:chat".into();
+        plan.client_api_format = " Gemini:Generate_Content ".into();
+        assert!(!client_format_allows_proxy_generated_sse_control_blocks(
+            &plan
+        ));
     }
 
     #[tokio::test]
